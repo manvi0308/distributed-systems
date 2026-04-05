@@ -12,20 +12,17 @@
 
 1. [Project Overview](#1-project-overview)
 2. [Architecture Overview](#2-architecture-overview)
-3. [Architectural Decisions (ADRs)](#3-architectural-decisions-adrs)
-4. [System Flow Diagrams](#4-system-flow-diagrams)
-5. [Project Structure](#5-project-structure)
-6. [Technology Stack](#6-technology-stack)
-7. [Prerequisites](#7-prerequisites)
-8. [Running the Project](#8-running-the-project)
-9. [API Reference](#9-api-reference)
-10. [Kafka Design](#10-kafka-design)
-11. [Database Schema](#11-database-schema)
-12. [Configuration Reference](#12-configuration-reference)
-13. [Testing the System](#13-testing-the-system)
-14. [Observability & Monitoring](#14-observability--monitoring)
-15. [Known Limitations & Production Gaps](#15-known-limitations--production-gaps)
-16. [Roadmap](#16-roadmap)
+3. [System Flow Diagrams](#4-system-flow-diagrams)
+4. [Project Structure](#5-project-structure)
+5. [Technology Stack](#6-technology-stack)
+6. [Prerequisites](#7-prerequisites)
+7. [Running the Project](#8-running-the-project)
+8. [API Reference](#9-api-reference)
+9. [Kafka Design](#10-kafka-design)
+10. [Database Schema](#11-database-schema)
+11. [Configuration Reference](#12-configuration-reference)
+12. [Testing the System](#13-testing-the-system)
+13. [Roadmap](#16-roadmap)
 
 ---
 
@@ -113,190 +110,6 @@ principles used in large-scale production systems.
 | notification-service | 8082 | nothing | nothing | order-placed-topic |
 
 ---
-
-## 3. Architectural Decisions (ADRs)
-
-Architecture Decision Records document WHY something was built the way it was.
-These are the decisions a tech lead or senior engineer would ask about in a review.
-
----
-
-### ADR-001: Asynchronous communication via Kafka
-
-**Status:** Accepted
-
-**Context:**
-The Order Service needs to trigger a notification when an order is placed.
-Two options exist: synchronous (direct HTTP call) or asynchronous (message broker).
-
-**Decision:**
-Use Kafka as the communication channel. Order Service publishes an event.
-Notification Service consumes it independently.
-
-**Consequences:**
-
-| Concern | Synchronous REST | Asynchronous Kafka |
-|---|---|---|
-| Notification Service down | Order fails | Order succeeds, event replayed later |
-| Notification Service slow | Order API slows | No impact on order response time |
-| Adding a third consumer | Must modify Order Service | Zero changes to Order Service |
-| Debugging | Easy, one call chain | Harder, distributed trace needed |
-| Complexity | Low | Medium |
-
-**Why Kafka over RabbitMQ:**
-Kafka retains messages for a configurable period (default 7 days). This means
-replaying missed events is trivial — restart the consumer and it catches up
-from the last committed offset. RabbitMQ deletes messages once consumed.
-
----
-
-### ADR-002: Each service owns its own database
-
-**Status:** Accepted
-
-**Context:**
-Should both services share one database, or should each own a separate schema?
-
-**Decision:**
-Each service has its own database. Order Service uses H2. Notification Service
-has no database at all — it is stateless.
-
-**Consequences:**
-- Services can be deployed, scaled, and upgraded independently
-- A schema migration in Order Service cannot break Notification Service
-- No shared connection pool contention under load
-- Cross-service queries are impossible — must go through events or APIs
-
-**Why not shared DB:**
-Shared databases are the most common cause of accidental coupling in microservices.
-If both services read/write the same table, you cannot change that table's schema
-without coordinating both deployments simultaneously.
-
----
-
-### ADR-003: OrderPlacedEvent is a separate class from the Order entity
-
-**Status:** Accepted
-
-**Context:**
-Should the Kafka message just be the serialized Order JPA entity?
-
-**Decision:**
-A dedicated OrderPlacedEvent class is published to Kafka, not the Order entity.
-
-**Rationale:**
-
-```
-Order (entity)              OrderPlacedEvent (event)
----------------------       --------------------------
-Mapped to DB table          Mapped to Kafka message schema
-Has JPA annotations         Plain POJO, no framework coupling
-Can change DB columns       Is a versioned public contract
-Has internal fields         Contains only what consumers need
-```
-
-If Notification Service consumed the Order entity directly, adding a new
-DB column would require redeploying Notification Service even if it does not
-use that column. The event class breaks that dependency.
-
----
-
-### ADR-004: Partition key is the orderId
-
-**Status:** Accepted
-
-**Context:**
-Kafka uses the message key to decide which partition a message goes to.
-What should the key be?
-
-**Decision:**
-Use orderId as the partition key via kafkaTemplate.send(topic, orderId, event).
-
-**Consequences:**
-- All events for the same orderId always land on the same partition
-- Events for the same order are processed in the order they were produced
-- Partition distribution is based on hash(orderId) % numPartitions
-
-If the key were null, Kafka would round-robin across partitions. That would mean
-two events for the same order could be consumed out of order by different threads.
-
----
-
-### ADR-005: 3 partitions on the topic
-
-**Status:** Accepted
-
-**Context:**
-How many partitions should order-placed-topic have?
-
-**Decision:**
-3 partitions. The consumer factory is configured with concurrency(3).
-
-**Consequences:**
-- Up to 3 consumer threads can read in parallel
-- Maximum parallelism = min(partitions, consumer instances x concurrency)
-- Partition count cannot be decreased after creation
-
-**Rule of thumb for production:**
-partitions = target throughput / throughput per partition.
-For a service expecting 10,000 orders/sec with each partition handling ~3,000/sec,
-you would want ~4 partitions.
-
----
-
-### ADR-006: H2 in-memory database for Order Service
-
-**Status:** Accepted for development
-
-**Context:**
-What database should the Order Service use locally?
-
-**Decision:**
-H2 in-memory database. Tables are created on startup and dropped on shutdown.
-
-**Rationale:**
-- Zero installation, no Docker container needed for the DB
-- H2 Console gives a browser UI for inspection
-- Spring Boot auto-configures it with the right dependencies on the classpath
-- ddl-auto create-drop means the schema is always in sync with the entity
-
-**Production replacement:**
-Swap h2 dependency for postgresql, update the JDBC URL, and change
-ddl-auto to validate. Use Flyway or Liquibase for schema migrations.
-
----
-
-### ADR-007: ErrorHandlingDeserializer wraps JsonDeserializer on the consumer
-
-**Status:** Accepted
-
-**Context:**
-What happens if a malformed JSON message lands on the topic?
-
-**Decision:**
-Wrap JsonDeserializer with ErrorHandlingDeserializer in KafkaConsumerConfig.
-
-**What happens WITHOUT it:**
-```
-1. Bad JSON arrives at partition 1, offset 42
-2. JsonDeserializer throws SerializationException
-3. Consumer thread crashes
-4. Spring retries the same message, same crash
-5. Partition 1 is permanently blocked at offset 42
-6. All subsequent orders on partition 1 are never processed
-```
-
-**What happens WITH it:**
-```
-1. Bad JSON arrives at partition 1, offset 42
-2. ErrorHandlingDeserializer catches the exception
-3. Sets record.value() to null
-4. Consumer method logs the error, skips, commits offset
-5. Consumer moves to offset 43, processing continues
-```
-
----
-
 ## 4. System Flow Diagrams
 
 ### 4.1 Happy path — order placed successfully
@@ -1027,69 +840,6 @@ The consumer picks up from where it left off using its committed offset.
 
 ---
 
-## 15. Known Limitations & Production Gaps
-
-These are intentional simplifications. A senior engineer would address these before production.
-
-| Gap | Current behaviour | Production solution |
-|---|---|---|
-| Dual write problem | DB save and Kafka publish are separate operations. If Kafka fails after the DB commit, the event is silently lost. | Outbox Pattern: write the event to an outbox DB table in the same transaction. A separate poller publishes and marks as sent. |
-| No dead letter topic | Exceptions in the consumer are caught and logged. Bad messages are skipped. | Configure @RetryableTopic with a DLT. Failed messages park in order-placed-topic.DLT for manual review. |
-| H2 in-memory database | Data is wiped on every restart. | Replace with PostgreSQL. Add Flyway for schema migrations. Change ddl-auto to validate. |
-| No authentication | The API accepts requests from anyone. | Add Spring Security with JWT or OAuth2. |
-| No distributed tracing | Impossible to trace a single order across both services in logs. | Add Micrometer Tracing + Zipkin. Each request gets a traceId that flows from HTTP through Kafka. |
-| No health endpoints | No readiness or liveness probes for Kubernetes. | Add spring-boot-starter-actuator. Expose /actuator/health. |
-| Shared event class duplicated | OrderPlacedEvent exists in both services. Field drift between copies causes silent null values. | Extract to a shared-events Maven module. Or use Confluent Schema Registry with Avro for schema enforcement. |
-| No retry on consumer error | One exception = message skipped. | Add @RetryableTopic(attempts = 3, backoff = @Backoff(delay = 1000)). |
-| Single Kafka broker | One broker = single point of failure. | 3 brokers, replication factor 3, min.insync.replicas 2. |
-| No API versioning | Breaking changes to /api/orders break all clients. | Version the API: /api/v1/orders. |
-
----
-
-## 16. Roadmap
-
-Suggested next steps in order of learning value:
-
-**Step 1 — Add Spring Boot Actuator (30 min)**
-Add spring-boot-starter-actuator to both pom.xml files.
-Access /actuator/health, /actuator/metrics, /actuator/info.
-This is the first thing you add before any production deployment.
-
-**Step 2 — Swap H2 for PostgreSQL (1 hour)**
-Add a postgres service to docker-compose.yml.
-Swap the H2 driver for postgresql in pom.xml.
-Update datasource URL and credentials in application.yml.
-Change ddl-auto from create-drop to validate.
-Add Flyway for controlled schema migrations.
-
-**Step 3 — Add dead letter topic (2 hours)**
-Annotate the @KafkaListener method with @RetryableTopic.
-Configure retries and backoff intervals.
-Handle failed messages in a @DltHandler method.
-See failed messages appear in Kafka UI under order-placed-topic.DLT.
-
-**Step 4 — Add a third service — fan-out pattern (2 hours)**
-Create analytics-service consuming order-placed-topic with group-id: analytics-group.
-It receives every event independently of notification-service.
-Zero changes needed to order-service or notification-service.
-This demonstrates why event-driven architecture scales.
-
-**Step 5 — Add distributed tracing (3 hours)**
-Add micrometer-tracing-bridge-brave and zipkin-reporter-brave to both services.
-Add Zipkin to docker-compose.yml.
-Open http://localhost:9411 to trace an order from HTTP call to email delivery.
-Every log line will carry a traceId linking the two services.
-
-**Step 6 — Implement the Outbox Pattern (half day)**
-This solves the dual-write problem (ADR gap above).
-Add an outbox table to the Order Service database.
-Write the event row inside the same JPA transaction as the Order.
-Add a scheduled @Component that polls unprocessed outbox rows and publishes them.
-Mark rows as published after successful Kafka send.
-Now order + event are atomic — no silent data loss on Kafka failure.
-
----
-
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
@@ -1104,5 +854,3 @@ Now order + event are atomic — no silent data loss on Kafka failure.
 | totalAmount is wrong | Wrong formula | totalAmount = quantity x pricePerUnit, calculated in OrderService.placeOrder() |
 
 ---
-
-*Built with Spring Boot 3.2 · Apache Kafka 7.5 · Java 17 · Runs entirely on your local machine, completely free*
