@@ -1,0 +1,6 @@
+/Users/manvichaddha/Downloads/microservices-kafka/notification-service/src/main/java/com/example/notificationservice/event/OrderPlacedEvent.java
+/Users/manvichaddha/Downloads/microservices-kafka/notification-service/src/main/java/com/example/notificationservice/service/NotificationService.java
+/Users/manvichaddha/Downloads/microservices-kafka/notification-service/src/main/java/com/example/notificationservice/config/KafkaConsumerConfig.java
+/Users/manvichaddha/Downloads/microservices-kafka/notification-service/src/main/java/com/example/notificationservice/NotificationServiceApplication.java
+/Users/manvichaddha/Downloads/microservices-kafka/notification-service/src/main/java/com/example/notificationservice/consumer/OrderEventConsumer.java
+/Users/manvichaddha/Downloads/microservices-kafka/notification-service/src/main/java/com/example/notificationservice/service/EmailService.java

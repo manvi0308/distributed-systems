@@ -1,0 +1,33 @@
+server:
+  port: 8082                            # Notification Service runs on 8082
+
+spring:
+  application:
+    name: notification-service
+
+  # ── Kafka consumer config ────────────────────────────────────
+  kafka:
+    bootstrap-servers: localhost:9092
+
+    consumer:
+      group-id: notification-group      # All instances of this service share this group-id.
+                                        # Kafka load-balances partitions across the group —
+                                        # each message is processed by EXACTLY ONE instance.
+
+      auto-offset-reset: earliest       # On first startup (no committed offset yet),
+                                        # read from the beginning of the topic.
+                                        # Change to "latest" to skip old messages.
+
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+
+      properties:
+        # Tells JsonDeserializer which packages it's allowed to deserialize into objects.
+        # Without this whitelist, Spring throws a security exception.
+        spring.json.trusted.packages: "com.example.notificationservice.event"
+        spring.json.use.type.headers: false
+
+# ── Custom app properties ────────────────────────────────────
+kafka:
+  topic:
+    order-placed: order-placed-topic

@@ -1,0 +1,7 @@
+com/example/notificationservice/service/EmailService.class
+com/example/notificationservice/config/KafkaConsumerConfig.class
+com/example/notificationservice/consumer/OrderEventConsumer.class
+com/example/notificationservice/event/OrderPlacedEvent.class
+com/example/notificationservice/service/NotificationService.class
+com/example/notificationservice/event/OrderPlacedEvent$OrderPlacedEventBuilder.class
+com/example/notificationservice/NotificationServiceApplication.class
